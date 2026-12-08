@@ -1,0 +1,3 @@
+# JSONL 必须保持 LF: ingest_live.py 的增量偏移按字节数记录,
+# 若被 autocrlf 转成 CRLF 会导致偏移错位、历史数据重复并入。
+*.jsonl text eol=lf

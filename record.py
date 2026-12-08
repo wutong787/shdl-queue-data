@@ -6,13 +6,15 @@
 """
 import json
 import os
+import subprocess
 import urllib.request
 from datetime import datetime, timezone, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAP_PATH = os.path.join(HERE, "queue_times_map.json")
 DATA_DIR = os.path.join(HERE, "data")
-DATA_PATH = os.path.join(DATA_DIR, "queue_times.jsonl")
+# 按月分片: 避免单文件超过 GitHub 100MB 上限导致 push 被拒(GH001)。
+# 分片名取 snapshot_utc 的 UTC 年月, 与 ingest 端一致。2026-12-08 之前为单文件 queue_times.jsonl。
 API_URL = "https://queue-times.com/parks/30/queue_times.json"
 SHANGHAI = timezone(timedelta(hours=8))
 
@@ -47,6 +49,9 @@ def main():
     ignore = set(m.get("ignore_ride_ids", []))
     os.makedirs(DATA_DIR, exist_ok=True)
     snap = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    # 按月分片写入 (UTC 年月), 单文件远低于 GitHub 100MB 限制
+    month = now_utc.strftime("%Y-%m")
+    data_path = os.path.join(DATA_DIR, f"queue_times_{month}.jsonl")
     lines = []
     for land in data.get("lands", []):
         for ride in land.get("rides", []):
@@ -67,10 +72,23 @@ def main():
                 "last_updated_utc": ride.get("last_updated"),
             }
             lines.append(json.dumps(rec, ensure_ascii=False))
-    with open(DATA_PATH, "a", encoding="utf-8") as f:
+    with open(data_path, "a", encoding="utf-8") as f:
         for ln in lines:
             f.write(ln + "\n")
-    print(f"[{now_local}] appended {len(lines)} rides -> {DATA_PATH}")
+    print(f"[{now_local}] appended {len(lines)} rides -> {data_path}")
+
+    # 把按月分片加入 git 暂存区。workflow 里固定执行 `git add data/queue_times.jsonl`
+    # (空存根, 无变化), 无法改为 data/ —— 故在这里补 add, 后续 workflow 的
+    # `git commit` 会把暂存区里全部分片一并提交。
+    try:
+        r = subprocess.run(["git", "add", "data/"], cwd=HERE,
+                           capture_output=True, text=True, timeout=30)
+        if r.returncode == 0:
+            print(f"[git] staged monthly shards via `git add data/`")
+        else:
+            print(f"[git] git add data/ failed: {r.stderr.strip()}")
+    except Exception as e:
+        print(f"[git] skip git add: {e}")
 
 
 if __name__ == "__main__":
